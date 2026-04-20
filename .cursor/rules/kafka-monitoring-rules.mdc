@@ -1,0 +1,161 @@
+---
+description: Rules for the Kafka Monitoring App repository (com.navis.consumerlagmonitoring)
+globs: **/*.java, **/*.gradle, **/*.properties, **/*.html, **/*.js, **/*.css, **/Dockerfile, **/Jenkinsfile, **/*.yml, **/*.yaml
+alwaysApply: true
+---
+
+# Kafka Monitoring App — Repository Rules
+
+> This is a **standalone Spring Boot web application** for monitoring Kafka consumer lag.
+> It is independent from the `bimonitor-framework` and does not use the framework JAR.
+> It uses a third-party library (`com.omarsmak.kafka:consumer-lag-monitoring`) for lag data.
+
+---
+
+## 1. Project Identity
+
+- **Base package:** `com.navis.consumerlagmonitoring`
+- **Application class:** `com.navis.consumerlagmonitoring.ConsumerLagMonitoringApplication`
+- **Server port:** `8365`
+- **Docker image:** `navisllc/kafka-monitoring-app`
+- **Gradle group:** `com.navis`
+- **Version:** `externalVersion` in `gradle.properties` (currently `v1.4`)
+- **Java:** 17, Spring Boot 3.3.3, Gradle 7.5.1
+- **No framework dependency** — this is self-contained
+
+---
+
+## 2. Package Structure
+
+```
+com.navis.consumerlagmonitoring
+├── bean/                # Offsets (mutable snapshot per partition)
+├── config/              # ConsumerGroupsConfig
+├── controller/          # ConsumerMonitoringController
+├── exception/           # GroupNotFoundException
+├── service/             # ConsumerMonitoringService (IConsumerMonitoringService)
+└── vo/                  # ConsumerGroup, Topic, Partition, KafkaProperty
+```
+
+- DO: Keep this flat structure — the app is small (11 classes)
+- DON'T: Add sub-packages unless the codebase grows significantly
+- DON'T: Add `bimonitor-framework` as a dependency — this app is intentionally standalone
+
+---
+
+## 3. Architecture
+
+```
+@Scheduled(fixedRate=60000)                    GET /monitor
+ConsumerMonitoringService.getConsumerDescription() ──→ ConsumerMonitoringController
+  │                                                       │
+  ├─ KafkaConsumerLagClient.getConsumerLag(group)         └─ Returns List<ConsumerGroup> (JSON)
+  ├─ Builds Topic/Partition models
+  ├─ Computes speeds (producer/consumer)
+  └─ Stores in-memory consumerGroupList
+```
+
+- DO: Polling is scheduled (60s); HTTP reads the last snapshot from memory
+- DO: `@PostConstruct` creates `AdminClient` and `KafkaConsumerLagClient`
+- DO: `@PreDestroy` closes `KafkaConsumerLagClient`
+- DON'T: Make the HTTP endpoint trigger live Kafka queries — maintain the polling model
+
+---
+
+## 4. REST API
+
+| Method | Path | Response |
+|--------|------|----------|
+| GET | `/monitor` | `List<ConsumerGroup>` — lag snapshot |
+| GET | `/monitor/kafka/config` | `List<KafkaProperty>` — broker config |
+
+**Static UI:**
+- `/` → `static/index.html` (jQuery loads `/monitor`)
+- `/kafkaConfig.html` → loads `/monitor/kafka/config`
+
+---
+
+## 5. Configuration
+
+| Property | Purpose | Default |
+|----------|---------|---------|
+| `server.port` | App port | `8365` |
+| `consumer.group.names` | Comma-separated consumer groups to monitor | `bimonitor_snapshot_consumer4,...` |
+| `kafka.servers` | Kafka bootstrap servers | `10.54.9.78:9092` |
+| `kafka.broker.id` | Broker ID for config API | `1` |
+
+- DO: Override via `override_app.properties` in deployment
+- DO: `consumer.group.names` supports whitespace around commas (stripped at parse time)
+- DON'T: Hardcode consumer group names — they change per environment
+
+---
+
+## 6. Key Dependencies
+
+| Library | Version | Purpose |
+|---------|---------|---------|
+| `com.omarsmak.kafka:consumer-lag-monitoring` | `0.1.2` | Kafka lag retrieval |
+| `spring-boot-starter-web` | 3.3.3 | REST + static content |
+| `log4j-core` / `log4j-api` | `2.24.3` | Logging |
+| `tomcat-embed-core` | `10.1.42` | Explicit Tomcat pin |
+| `lombok` | `1.18.24` | Boilerplate reduction |
+
+- DO: Use Log4j2 (`org.apache.logging.log4j.LogManager`)
+- DON'T: Use SLF4J or Logback
+
+---
+
+## 7. Build & Docker
+
+- Docker image: `navisllc/kafka-monitoring-app`
+- Distribution ZIP: `consumer-lag-monitoring-boot-*.zip`
+- Runtime: `bin/consumer-lag-monitoring --spring.config.additional-location=file:/app/config/override_app.properties`
+- `.env` maps host `8080` → container `8365`
+- Compose service name: `kafka-lag_monitor`
+
+---
+
+## 8. Entity/Domain Classes
+
+**Value Objects (VOs):**
+- `ConsumerGroup` — group name, list of topics, speeds
+- `Topic` — topic name, lag, partitions, ETA, activity status
+- `Partition` — per-partition offsets, speeds, lag, activity flags
+- `KafkaProperty` — broker config entry (property, type, value)
+
+**Bean:**
+- `Offsets` — mutable state tracking: previous offsets, timestamps, rolling averages
+
+- DO: Use `@Data` / `@NoArgsConstructor` / `@AllArgsConstructor` on VOs
+- DO: Keep VOs as simple data carriers — no business logic
+
+---
+
+## 9. Frontend (Static)
+
+- `src/main/resources/static/index.html` — main monitoring dashboard
+- `src/main/resources/static/kafkaConfig.html` — broker config view
+- jQuery + Bootstrap 3 from CDN
+- `tableCreator.js` renders consumer group/topic/partition tables
+
+**Known bug:** `applyFilter` function has loop condition using wrong variable (`i` instead of `j`)
+
+- DO: Test UI changes in browser with dev tools
+- DON'T: Add SPA framework — keep it lightweight jQuery
+
+---
+
+## 10. Testing
+
+- No tests currently exist in this repository
+- Docker `tester` stage runs `gradlew test` (no-op)
+- If adding tests: use Spock (Groovy plugin is applied) or JUnit 5
+
+---
+
+## 11. Naming Conventions
+
+- DO: Prefix method/constructor parameters with `in`: `inGroupName`, `inProperties`
+- DO: Logger: `private static final Logger LOGGER = LogManager.getLogger(<ClassName>.class);`
+- DO: Constants in `UPPER_SNAKE_CASE`
+- DO: Use `I<Name>` prefix for interfaces (e.g., `IConsumerMonitoringService`)
